@@ -1,0 +1,70 @@
+{{- if .Values.dugtrio.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ethereum-full-nodes.fullname" . }}-dugtrio
+  namespace: {{ include "ethereum-full-nodes.namespace" . }}
+  labels:
+    {{- include "ethereum-full-nodes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dugtrio
+spec:
+  replicas: {{ .Values.dugtrio.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ethereum-full-nodes.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: dugtrio
+  template:
+    metadata:
+      labels:
+        {{- include "ethereum-full-nodes.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: dugtrio
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/dugtrio/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+    spec:
+      serviceAccountName: {{ include "ethereum-full-nodes.serviceAccountName" . }}
+      {{- with .Values.dugtrio.nodeSelector | default .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dugtrio.tolerations | default .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: dugtrio
+          image: "{{ .Values.dugtrio.image.repository }}:{{ .Values.dugtrio.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config=/config/dugtrio.yaml
+          ports:
+            - name: http
+              containerPort: 5052
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+          resources:
+            {{- toYaml .Values.dugtrio.resources | nindent 12 }}
+          # Use TCP probe on main port - dugtrio doesn't have separate metrics server
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "ethereum-full-nodes.fullname" . }}-dugtrio
+{{- end }}

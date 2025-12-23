@@ -1,0 +1,75 @@
+
+=============================================================================
+  Ethereum Full Nodes - {{ .Values.region }}
+=============================================================================
+
+Deployed components:
+{{- $totalNodes := 0 }}
+{{- range $comboName, $comboConfig := .Values.combos }}
+{{- if $comboConfig.enabled }}
+{{- $replicas := int (default 1 $comboConfig.replicas) }}
+{{- $totalNodes = add $totalNodes $replicas }}
+  - {{ $comboName }}: {{ $replicas }} replica(s)
+{{- end }}
+{{- end }}
+
+Total full nodes: {{ $totalNodes }}
+
+{{- if .Values.dugtrio.enabled }}
+
+Dugtrio Load Balancer:
+  Service: {{ include "ethereum-full-nodes.fullname" . }}-dugtrio
+  Port: {{ .Values.dugtrio.service.port }}
+
+  Validators should connect to:
+    http://{{ include "ethereum-full-nodes.fullname" . }}-dugtrio:{{ .Values.dugtrio.service.port }}
+{{- end }}
+
+{{- if .Values.mevBoost.enabled }}
+
+MEV-Boost:
+  Service: {{ include "ethereum-full-nodes.fullname" . }}-mev-boost
+  Port: {{ .Values.mevBoost.service.port }}
+  Relays: {{ len .Values.mevBoost.relays }}
+{{- end }}
+
+=============================================================================
+  Useful Commands
+=============================================================================
+
+# Watch all pods
+kubectl get pods -n {{ .Release.Namespace }} -w
+
+# Check beacon sync status (via Dugtrio)
+kubectl exec -n {{ .Release.Namespace }} deploy/{{ include "ethereum-full-nodes.fullname" . }}-dugtrio -- \
+  wget -qO- http://localhost:5052/eth/v1/node/syncing
+
+# Check individual beacon node
+kubectl exec -n {{ .Release.Namespace }} geth-lighthouse-0-beacon-0 -c beacon -- \
+  wget -qO- http://localhost:5052/eth/v1/node/syncing
+
+# View execution logs
+kubectl logs -n {{ .Release.Namespace }} geth-lighthouse-0-execution-0 -f
+
+# Scale a combo (update values and helm upgrade)
+# Or: kubectl scale sts geth-lighthouse-0-execution --replicas=0  # to drain
+
+=============================================================================
+  Monitoring
+=============================================================================
+
+Prometheus metrics endpoints:
+{{- range $comboName, $comboConfig := .Values.combos }}
+{{- if $comboConfig.enabled }}
+{{- $replicas := int (default 1 $comboConfig.replicas) }}
+{{- range $index := until $replicas }}
+  - {{ $comboName }}-{{ $index }}-execution:6060/metrics
+  - {{ $comboName }}-{{ $index }}-beacon:5054/metrics
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.dugtrio.enabled }}
+  - {{ include "ethereum-full-nodes.fullname" . }}-dugtrio:9090/metrics
+{{- end }}
+
+=============================================================================

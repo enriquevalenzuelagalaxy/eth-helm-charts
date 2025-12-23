@@ -1,0 +1,63 @@
+{{- if .Values.mevBoost.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ethereum-full-nodes.fullname" . }}-mev-boost
+  namespace: {{ include "ethereum-full-nodes.namespace" . }}
+  labels:
+    {{- include "ethereum-full-nodes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mev-boost
+spec:
+  replicas: {{ .Values.mevBoost.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ethereum-full-nodes.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mev-boost
+  template:
+    metadata:
+      labels:
+        {{- include "ethereum-full-nodes.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: mev-boost
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9060"
+    spec:
+      serviceAccountName: {{ include "ethereum-full-nodes.serviceAccountName" . }}
+      {{- with .Values.mevBoost.nodeSelector | default .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.mevBoost.tolerations | default .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: mev-boost
+          image: "{{ .Values.mevBoost.image.repository }}:{{ .Values.mevBoost.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - -addr=0.0.0.0:{{ .Values.mevBoost.service.port }}
+            - -{{ .Values.network }}
+            - -relay-check
+            {{- $relayUrls := list }}
+            {{- range .Values.mevBoost.relays }}
+            {{- $relayUrls = append $relayUrls .url }}
+            {{- end }}
+            - -relays={{ join "," $relayUrls }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.mevBoost.service.port }}
+              protocol: TCP
+          resources:
+            {{- toYaml .Values.mevBoost.resources | nindent 12 }}
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+{{- end }}

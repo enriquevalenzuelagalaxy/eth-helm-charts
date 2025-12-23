@@ -1,0 +1,330 @@
+{{/*
+Loop through all enabled combos and their replicas to create execution+beacon pairs
+*/}}
+{{- range $comboName, $comboConfig := .Values.combos }}
+{{- if $comboConfig.enabled }}
+{{- $replicas := int (default 1 $comboConfig.replicas) }}
+{{- range $index := until $replicas }}
+{{- $ctx := dict "root" $ "combo" $comboName "config" $comboConfig "index" $index }}
+---
+# =============================================================================
+# JWT Secret for {{ $comboName }}-{{ $index }}
+# =============================================================================
+{{- $jwtSecretName := printf "%s-%d-jwt" $comboName $index }}
+{{- $existingSecret := lookup "v1" "Secret" (include "ethereum-full-nodes.namespace" $) $jwtSecretName }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $jwtSecretName }}
+  namespace: {{ include "ethereum-full-nodes.namespace" $ }}
+  labels:
+    {{- include "ethereum-full-nodes.comboLabels" $ctx | nindent 4 }}
+type: Opaque
+{{- if and $existingSecret $existingSecret.data }}
+data:
+  jwt.hex: {{ index $existingSecret.data "jwt.hex" }}
+{{- else }}
+stringData:
+  jwt.hex: {{ regexReplaceAll "[^0-9a-f]" (randAlphaNum 256 | lower) "" | trunc 64 }}
+{{- end }}
+---
+# =============================================================================
+# Execution Client StatefulSet: {{ $comboName }}-{{ $index }}-execution
+# =============================================================================
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $comboName }}-{{ $index }}-execution
+  namespace: {{ include "ethereum-full-nodes.namespace" $ }}
+  labels:
+    {{- include "ethereum-full-nodes.comboLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: execution
+spec:
+  serviceName: {{ $comboName }}-{{ $index }}-execution
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ethereum-full-nodes.executionSelectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ethereum-full-nodes.executionSelectorLabels" $ctx | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ include "ethereum-full-nodes.executionMetricsPort" $comboName }}"
+        prometheus.io/path: "{{ include "ethereum-full-nodes.executionMetricsPath" $comboName }}"
+    spec:
+      serviceAccountName: {{ include "ethereum-full-nodes.serviceAccountName" $ }}
+      terminationGracePeriodSeconds: 300
+      {{- with $comboConfig.execution.nodeSelector | default $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $comboConfig.execution.tolerations | default $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: init-datadir
+          image: busybox:1.36
+          command: ["sh", "-c", "mkdir -p /data && chown -R 1000:1000 /data"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: execution
+          image: "{{ $comboConfig.execution.image.repository }}:{{ $comboConfig.execution.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          {{- include "ethereum-full-nodes.executionCommand" (dict "combo" $comboName) | nindent 10 }}
+          {{- include "ethereum-full-nodes.executionArgs" (dict "combo" $comboName "network" $.Values.network "extraArgs" $comboConfig.execution.extraArgs) | nindent 10 }}
+          ports:
+            - name: http-rpc
+              containerPort: 8545
+              protocol: TCP
+            - name: ws-rpc
+              containerPort: 8546
+              protocol: TCP
+            - name: auth-rpc
+              containerPort: 8551
+              protocol: TCP
+            - name: metrics
+              containerPort: 6060
+              protocol: TCP
+            - name: p2p-tcp
+              containerPort: 30303
+              protocol: TCP
+            - name: p2p-udp
+              containerPort: 30303
+              protocol: UDP
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: jwt
+              mountPath: /jwt
+              readOnly: true
+          resources:
+            {{- if $comboConfig.execution.resources }}
+            {{- toYaml $comboConfig.execution.resources | nindent 12 }}
+            {{- else }}
+            {{- toYaml $.Values.resources.execution | nindent 12 }}
+            {{- end }}
+          # Use TCP probe - HTTP paths vary by client (Besu returns 403 for /)
+          readinessProbe:
+            tcpSocket:
+              port: http-rpc
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http-rpc
+            initialDelaySeconds: 120
+            periodSeconds: 30
+            failureThreshold: 6
+        {{- if $.Values.metricsExporter.enabled }}
+        - name: metrics-exporter
+          image: "{{ $.Values.metricsExporter.image.repository }}:{{ $.Values.metricsExporter.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --execution-url=http://localhost:8545
+            - --consensus-url=http://{{ $comboName }}-{{ $index }}-beacon:5052
+            - --metrics-port={{ $.Values.metricsExporter.port }}
+          ports:
+            - name: exporter
+              containerPort: {{ $.Values.metricsExporter.port }}
+              protocol: TCP
+          resources:
+            {{- toYaml $.Values.metricsExporter.resources | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: exporter
+            initialDelaySeconds: 10
+            periodSeconds: 10
+        {{- end }}
+      volumes:
+        - name: jwt
+          secret:
+            secretName: {{ $comboName }}-{{ $index }}-jwt
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "ethereum-full-nodes.executionSelectorLabels" $ctx | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ $.Values.storage.className }}
+        resources:
+          requests:
+            storage: {{ $.Values.storage.execution.size }}
+---
+# =============================================================================
+# Execution Service: {{ $comboName }}-{{ $index }}-execution
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $comboName }}-{{ $index }}-execution
+  namespace: {{ include "ethereum-full-nodes.namespace" $ }}
+  labels:
+    {{- include "ethereum-full-nodes.comboLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: execution
+spec:
+  type: ClusterIP
+  ports:
+    - name: http-rpc
+      port: 8545
+      targetPort: http-rpc
+    - name: ws-rpc
+      port: 8546
+      targetPort: ws-rpc
+    - name: auth-rpc
+      port: 8551
+      targetPort: auth-rpc
+    - name: metrics
+      port: 6060
+      targetPort: metrics
+    {{- if $.Values.metricsExporter.enabled }}
+    - name: exporter
+      port: {{ $.Values.metricsExporter.port }}
+      targetPort: exporter
+    {{- end }}
+  selector:
+    {{- include "ethereum-full-nodes.executionSelectorLabels" $ctx | nindent 4 }}
+---
+# =============================================================================
+# Beacon Client StatefulSet: {{ $comboName }}-{{ $index }}-beacon
+# =============================================================================
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $comboName }}-{{ $index }}-beacon
+  namespace: {{ include "ethereum-full-nodes.namespace" $ }}
+  labels:
+    {{- include "ethereum-full-nodes.comboLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: beacon
+spec:
+  serviceName: {{ $comboName }}-{{ $index }}-beacon
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ethereum-full-nodes.beaconSelectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ethereum-full-nodes.beaconSelectorLabels" $ctx | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ include "ethereum-full-nodes.beaconMetricsPort" $comboName }}"
+    spec:
+      serviceAccountName: {{ include "ethereum-full-nodes.serviceAccountName" $ }}
+      terminationGracePeriodSeconds: 300
+      {{- with $comboConfig.beacon.nodeSelector | default $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $comboConfig.beacon.tolerations | default $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: init-datadir
+          image: busybox:1.36
+          command: ["sh", "-c", "mkdir -p /data && chown -R 1000:1000 /data"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: beacon
+          image: "{{ $comboConfig.beacon.image.repository }}:{{ $comboConfig.beacon.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          {{- include "ethereum-full-nodes.beaconCommand" (dict "combo" $comboName) | nindent 10 }}
+          {{- $executionEndpoint := printf "http://%s-%d-execution:8551" $comboName $index }}
+          {{- $mevBoostEndpoint := "" }}
+          {{- if $.Values.mevBoost.enabled }}
+          {{- $mevBoostEndpoint = printf "http://%s-mev-boost:%d" (include "ethereum-full-nodes.fullname" $) (int $.Values.mevBoost.service.port) }}
+          {{- end }}
+          {{- include "ethereum-full-nodes.beaconArgs" (dict "combo" $comboName "network" $.Values.network "executionEndpoint" $executionEndpoint "mevBoostEndpoint" $mevBoostEndpoint "checkpointSyncUrl" $.Values.checkpointSyncUrl "graffiti" $.Values.graffiti "suggestedFeeRecipient" $.Values.suggestedFeeRecipient "extraArgs" $comboConfig.beacon.extraArgs) | nindent 10 }}
+          {{- $beaconClient := include "ethereum-full-nodes.beaconClient" $comboName }}
+          {{- if eq $beaconClient "teku" }}
+          env:
+            - name: JAVA_OPTS
+              value: {{ $comboConfig.beacon.javaOpts | default "-Xmx12g -Xms8g" | quote }}
+          {{- end }}
+          ports:
+            - name: http-api
+              containerPort: 5052
+              protocol: TCP
+            - name: metrics
+              containerPort: 5054
+              protocol: TCP
+            - name: p2p-tcp
+              containerPort: 9000
+              protocol: TCP
+            - name: p2p-udp
+              containerPort: 9000
+              protocol: UDP
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: jwt
+              mountPath: /jwt
+              readOnly: true
+          resources:
+            {{- if $comboConfig.beacon.resources }}
+            {{- toYaml $comboConfig.beacon.resources | nindent 12 }}
+            {{- else }}
+            {{- toYaml $.Values.resources.beacon | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /eth/v1/node/health
+              port: http-api
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /eth/v1/node/health
+              port: http-api
+            initialDelaySeconds: 120
+            periodSeconds: 30
+      volumes:
+        - name: jwt
+          secret:
+            secretName: {{ $comboName }}-{{ $index }}-jwt
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "ethereum-full-nodes.beaconSelectorLabels" $ctx | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ $.Values.storage.className }}
+        resources:
+          requests:
+            storage: {{ $.Values.storage.beacon.size }}
+---
+# =============================================================================
+# Beacon Service: {{ $comboName }}-{{ $index }}-beacon
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $comboName }}-{{ $index }}-beacon
+  namespace: {{ include "ethereum-full-nodes.namespace" $ }}
+  labels:
+    {{- include "ethereum-full-nodes.comboLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: beacon
+spec:
+  type: ClusterIP
+  ports:
+    - name: http-api
+      port: 5052
+      targetPort: http-api
+    - name: metrics
+      port: 5054
+      targetPort: metrics
+  selector:
+    {{- include "ethereum-full-nodes.beaconSelectorLabels" $ctx | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- end }}

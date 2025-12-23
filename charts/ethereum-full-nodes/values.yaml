@@ -1,0 +1,260 @@
+# Ethereum Full Nodes - Regional Cluster Configuration
+# Deploy multiple execution+beacon combos behind a Dugtrio load balancer
+
+# Namespace configuration
+namespace:
+  create: false  # Set to true to create the namespace
+  name: ""       # If empty, uses .Release.Namespace
+
+# Region identifier (used for naming and labels)
+region: us-east-1
+
+# Network configuration
+network: mainnet
+checkpointSyncUrl: "https://beaconstate.info"
+graffiti: "GalaxyDigital"
+suggestedFeeRecipient: "0xeC68CD160F0d8107304d667bf6Ae81394d8f88be"
+
+# Storage configuration
+storage:
+  className: gp3
+  execution:
+    size: 2Ti
+  beacon:
+    size: 500Gi
+
+# Default resource configuration (can be overridden per combo)
+resources:
+  execution:
+    requests:
+      cpu: "4"
+      memory: "16Gi"
+    limits:
+      cpu: "8"
+      memory: "32Gi"
+  beacon:
+    requests:
+      cpu: "2"
+      memory: "8Gi"
+    limits:
+      cpu: "4"
+      memory: "16Gi"
+
+# Node placement defaults
+nodeSelector: {}
+tolerations: []
+
+# ServiceAccount for IRSA (S3 access for future snapshot restore)
+serviceAccount:
+  create: true
+  annotations: {}
+  # eks.amazonaws.com/role-arn: "arn:aws:iam::ACCOUNT:role/ROLE"
+
+# =============================================================================
+# Client Combos Configuration
+# =============================================================================
+# Each combo is an execution+beacon pair that can be scaled independently
+# Replicas create indexed deployments: geth-lighthouse-0, geth-lighthouse-1, etc.
+
+combos:
+  geth-lighthouse:
+    enabled: true
+    replicas: 1
+    execution:
+      image:
+        repository: ethereum/client-go
+        tag: stable
+      extraArgs:
+        - --cache=8192
+        - --maxpeers=100
+        - --http.api=eth,net,engine,admin,web3,debug,txpool
+        - --ws.api=eth,net,engine,admin,web3,debug,txpool
+        - --syncmode=snap
+      resources: {}  # Uses defaults if empty
+      nodeSelector: {}
+      tolerations: []
+    beacon:
+      image:
+        repository: sigp/lighthouse
+        tag: latest
+      extraArgs: []
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+
+  besu-teku:
+    enabled: true
+    replicas: 1
+    execution:
+      image:
+        repository: hyperledger/besu
+        tag: latest
+      extraArgs:
+        - --sync-mode=SNAP
+        - --data-storage-format=BONSAI
+        - --rpc-http-api=ETH,NET,ENGINE,ADMIN,DEBUG,TRACE,WEB3,TXPOOL
+        - --rpc-ws-api=ETH,NET,ENGINE,ADMIN,DEBUG,TRACE,WEB3,TXPOOL
+        - --Xplugin-rocksdb-high-spec-enabled=true
+        - --max-peers=100
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+    beacon:
+      image:
+        repository: consensys/teku
+        tag: latest
+      extraArgs:
+        - --p2p-peer-upper-bound=100
+      # Teku JVM heap settings - adjust based on container memory limits
+      # For 16Gi limit: "-Xmx12g -Xms8g", For 32Gi limit: "-Xmx24g -Xms16g"
+      javaOpts: "-Xmx12g -Xms8g"
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+
+  nethermind-lighthouse:
+    enabled: true
+    replicas: 1
+    execution:
+      image:
+        repository: nethermind/nethermind
+        tag: latest
+      extraArgs:
+        - --Pruning.Mode=Hybrid
+        - --JsonRpc.EnabledModules=Eth,Net,Engine,Admin,Subscribe,Web3,Debug,Trace,TxPool
+        - --Network.MaxActivePeers=100
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+    beacon:
+      image:
+        repository: sigp/lighthouse
+        tag: latest
+      extraArgs: []
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+
+  # Example: Add new combo types easily
+  # reth-prysm:
+  #   enabled: false
+  #   replicas: 1
+  #   execution:
+  #     image:
+  #       repository: ghcr.io/paradigmxyz/reth
+  #       tag: latest
+  #   beacon:
+  #     image:
+  #       repository: gcr.io/prysmaticlabs/prysm/beacon-chain
+  #       tag: stable
+
+# =============================================================================
+# Dugtrio - Beacon Load Balancer
+# =============================================================================
+# Routes validator requests to healthy beacon nodes
+
+dugtrio:
+  enabled: true
+  image:
+    repository: ethpandaops/dugtrio
+    tag: latest
+
+  replicas: 2  # HA load balancer
+
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+
+  service:
+    type: ClusterIP
+    port: 5052
+    # For external access (e.g., Global Accelerator)
+    # type: LoadBalancer
+    # annotations:
+    #   service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
+
+  # Dugtrio config - auto-populated with beacon endpoints
+  config:
+    pool:
+      scheduleProposal: "first"  # Use first available for proposals
+      scheduleSyncCommittee: "first"
+      scheduleAttester: "first"
+
+    # Health check settings
+    health:
+      minPeerCount: 50
+      maxHeadDistance: 2
+
+  nodeSelector: {}
+  tolerations: []
+
+# =============================================================================
+# MEV-Boost Configuration
+# =============================================================================
+# Shared MEV-boost instance for all beacon nodes
+
+mevBoost:
+  enabled: true
+  image:
+    repository: flashbots/mev-boost
+    tag: latest
+
+  replicas: 2  # HA
+
+  # Relay configuration - production mainnet relays
+  relays:
+    - name: bloxroute-regulated
+      url: "https://0xb0b07cd0abef743db4260b0ed50619cf6ad4d82064cb4fbec9d3ec530f7c5e6793d9f286c4e082c0244ffb9f2658fe88@bloxroute.regulated.blxrbdn.com"
+    - name: bloxroute-max-profit
+      url: "https://0x8b5d2e73e2a3a55c6c87b8b6eb92e0149a125c852751db1422fa951e42a09b82c142c3ea98d0d9930b056a3bc9896b8f@bloxroute.max-profit.blxrbdn.com"
+    - name: flashbots
+      url: "https://0xac6e77dfe25ecd6110b8e780608cce0dab71fdd5ebea22a16c0205200f2f8e2e3ad3b71d3499c54ad14d6c21b41a37ae@boost-relay.flashbots.net"
+    - name: titan
+      url: "https://0x8c4ed5e24fe5c6ae21018437bde147693f68cda427cd1122cf20819c30eda7ed74f72dece09bb313f2a1855595ab677d@titanrelay.xyz"
+
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
+
+  service:
+    type: ClusterIP
+    port: 18550
+
+  nodeSelector: {}
+  tolerations: []
+
+# =============================================================================
+# Metrics & Monitoring
+# =============================================================================
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: false  # Set true if using Prometheus Operator
+    interval: 30s
+
+# =============================================================================
+# Ethereum Metrics Exporter (ethpandaops)
+# =============================================================================
+# Sidecar that provides rich Ethereum-specific metrics from execution/beacon clients
+metricsExporter:
+  enabled: true
+  image:
+    repository: ethpandaops/ethereum-metrics-exporter
+    tag: latest
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+  # Port for metrics endpoint
+  port: 9090

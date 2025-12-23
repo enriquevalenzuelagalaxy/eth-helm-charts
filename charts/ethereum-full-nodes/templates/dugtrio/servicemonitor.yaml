@@ -1,0 +1,22 @@
+{{- if and .Values.dugtrio.enabled .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "ethereum-full-nodes.fullname" . }}-dugtrio
+  labels:
+    {{- include "ethereum-full-nodes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dugtrio
+spec:
+  selector:
+    matchLabels:
+      {{- include "ethereum-full-nodes.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: dugtrio
+  endpoints:
+    - port: metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+      path: /metrics
+      scrapeTimeout: 10s
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+{{- end }}

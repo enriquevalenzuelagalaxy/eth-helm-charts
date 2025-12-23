@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: flux-system
+resources:
+  - helmrelease-us-east-1-fast.yaml
+  - helmrelease-us-east-1-ultrafast.yaml
+  # Add more regions as needed

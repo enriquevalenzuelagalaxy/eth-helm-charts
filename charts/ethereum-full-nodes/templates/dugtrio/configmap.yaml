@@ -1,0 +1,41 @@
+{{- if .Values.dugtrio.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ethereum-full-nodes.fullname" . }}-dugtrio
+  namespace: {{ include "ethereum-full-nodes.namespace" . }}
+  labels:
+    {{- include "ethereum-full-nodes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dugtrio
+data:
+  dugtrio.yaml: |
+    # Dugtrio Configuration - Auto-generated
+    # Beacon node load balancer for validator infrastructure
+
+    server:
+      host: "0.0.0.0"
+      port: 5052
+
+    pool:
+      # How to select nodes for different duties
+      schedulerMode: {{ .Values.dugtrio.config.pool.schedulerMode | default "rr" }}
+      followDistance: {{ .Values.dugtrio.config.pool.followDistance | default 5 }}
+      maxHeadDistance: {{ .Values.dugtrio.config.pool.maxHeadDistance | default 2 }}
+
+    # Beacon node endpoints - auto-discovered from enabled combos
+    endpoints:
+      {{- range $comboName, $comboConfig := .Values.combos }}
+      {{- if $comboConfig.enabled }}
+      {{- $replicas := int (default 1 $comboConfig.replicas) }}
+      {{- range $index := until $replicas }}
+      - name: "{{ $comboName }}-{{ $index }}"
+        url: "http://{{ $comboName }}-{{ $index }}-beacon:5052"
+        priority: 1
+      {{- end }}
+      {{- end }}
+      {{- end }}
+
+    logging:
+      level: info
+      format: json
+{{- end }}

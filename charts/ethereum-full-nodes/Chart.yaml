@@ -1,0 +1,21 @@
+apiVersion: v2
+name: ethereum-full-nodes
+description: Deploy scalable Ethereum full node clusters with load balancing for validator infrastructure
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+
+keywords:
+  - ethereum
+  - blockchain
+  - validators
+  - full-nodes
+  - dugtrio
+  - mev-boost
+
+maintainers:
+  - name: BCE
+    email: infra@bce.io
+
+annotations:
+  category: Blockchain Infrastructure

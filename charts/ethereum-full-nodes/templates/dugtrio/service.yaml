@@ -1,0 +1,28 @@
+{{- if .Values.dugtrio.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ethereum-full-nodes.fullname" . }}-dugtrio
+  namespace: {{ include "ethereum-full-nodes.namespace" . }}
+  labels:
+    {{- include "ethereum-full-nodes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dugtrio
+  {{- with .Values.dugtrio.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.dugtrio.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.dugtrio.service.port }}
+      targetPort: http
+      protocol: TCP
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+  selector:
+    {{- include "ethereum-full-nodes.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: dugtrio
+{{- end }}

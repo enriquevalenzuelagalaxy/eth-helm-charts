@@ -1,0 +1,207 @@
+# US East (N. Virginia) - Ultra Fast Storage Tier
+# Storage: eth-ultrafast (io2 80,000 IOPS, 2,000 MB/s)
+# Use case: Maximum performance, faster sync times, lower latency
+
+# Namespace - all resources will be created in this namespace
+namespace:
+  create: true
+  name: eth-ultrafast
+
+region: us-east-1
+network: mainnet
+checkpointSyncUrl: "https://beaconstate.info"
+suggestedFeeRecipient: "0xeC68CD160F0d8107304d667bf6Ae81394d8f88be"
+
+storage:
+  className: eth-ultrafast
+  execution:
+    size: 2Ti
+  beacon:
+    size: 500Gi
+
+# Higher resources for ultrafast tier
+resources:
+  execution:
+    requests:
+      cpu: "8"
+      memory: "32Gi"
+    limits:
+      cpu: "16"
+      memory: "64Gi"
+  beacon:
+    requests:
+      cpu: "4"
+      memory: "16Gi"
+    limits:
+      cpu: "8"
+      memory: "32Gi"
+
+# IRSA for S3 snapshot access (future use)
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: "arn:aws:iam::995247196136:role/bci-sandbox-validators-use1-EthSnapshotRole-ev"
+
+# Client combinations - 3 replicas each = 9 nodes total
+combos:
+  geth-lighthouse:
+    enabled: true
+    replicas: 1
+    execution:
+      image:
+        repository: ethereum/client-go
+        tag: stable
+      extraArgs:
+        - --cache=16384  # Higher cache for ultrafast
+        - --maxpeers=100
+        - --http.api=eth,net,engine,admin,web3,debug,txpool
+        - --ws.api=eth,net,engine,admin,web3,debug,txpool
+        - --syncmode=snap
+      resources:
+        requests:
+          cpu: "8"
+          memory: "32Gi"
+        limits:
+          cpu: "16"
+          memory: "64Gi"
+      nodeSelector:
+        node-type: "ethereum"
+        instance-family: "r8g"
+        ethereum-combo: "geth-lighthouse"
+      tolerations:
+        - key: "ethereum.client"
+          operator: "Equal"
+          value: "geth-lighthouse"
+          effect: "NoSchedule"
+    beacon:
+      image:
+        repository: sigp/lighthouse
+        tag: latest
+      nodeSelector:
+        node-type: "ethereum"
+        instance-family: "r8g"
+        ethereum-combo: "geth-lighthouse"
+      tolerations:
+        - key: "ethereum.client"
+          operator: "Equal"
+          value: "geth-lighthouse"
+          effect: "NoSchedule"
+
+  besu-teku:
+    enabled: true
+    replicas: 1
+    execution:
+      image:
+        repository: hyperledger/besu
+        tag: latest
+      extraArgs:
+        - --sync-mode=SNAP
+        - --data-storage-format=BONSAI
+        - --rpc-http-api=ETH,NET,ENGINE,ADMIN,DEBUG,TRACE,WEB3,TXPOOL
+        - --rpc-ws-api=ETH,NET,ENGINE,ADMIN,DEBUG,TRACE,WEB3,TXPOOL
+        - --Xplugin-rocksdb-high-spec-enabled=true
+        - --max-peers=100
+      resources:
+        requests:
+          cpu: "8"
+          memory: "32Gi"
+        limits:
+          cpu: "16"
+          memory: "64Gi"
+      nodeSelector:
+        node-type: "ethereum"
+        instance-family: "r8g"
+        ethereum-combo: "besu-teku"
+      tolerations:
+        - key: "ethereum.client"
+          operator: "Equal"
+          value: "besu-teku"
+          effect: "NoSchedule"
+    beacon:
+      image:
+        repository: consensys/teku
+        tag: latest
+      extraArgs:
+        - --p2p-peer-upper-bound=100
+      # Higher heap for 32Gi memory limit
+      javaOpts: "-Xmx24g -Xms16g"
+      nodeSelector:
+        node-type: "ethereum"
+        instance-family: "r8g"
+        ethereum-combo: "besu-teku"
+      tolerations:
+        - key: "ethereum.client"
+          operator: "Equal"
+          value: "besu-teku"
+          effect: "NoSchedule"
+
+  nethermind-lighthouse:
+    enabled: true
+    replicas: 1
+    execution:
+      image:
+        repository: nethermind/nethermind
+        tag: latest
+      extraArgs:
+        - --Sync.FastSync=true
+        - --Pruning.Mode=Hybrid
+        - --JsonRpc.EnabledModules=Eth,Net,Engine,Admin,Subscribe,Web3,Debug,Trace,TxPool
+        - --Network.MaxActivePeers=100
+      resources:
+        requests:
+          cpu: "8"
+          memory: "32Gi"
+        limits:
+          cpu: "16"
+          memory: "64Gi"
+      nodeSelector:
+        node-type: "ethereum"
+        instance-family: "m8g"
+        ethereum-combo: "nethermind-lighthouse"
+      tolerations:
+        - key: "ethereum.client"
+          operator: "Equal"
+          value: "nethermind-lighthouse"
+          effect: "NoSchedule"
+    beacon:
+      image:
+        repository: sigp/lighthouse
+        tag: latest
+      nodeSelector:
+        node-type: "ethereum"
+        instance-family: "m8g"
+        ethereum-combo: "nethermind-lighthouse"
+      tolerations:
+        - key: "ethereum.client"
+          operator: "Equal"
+          value: "nethermind-lighthouse"
+          effect: "NoSchedule"
+
+# Dugtrio load balancer
+dugtrio:
+  enabled: true
+  replicas: 2
+  resources:
+    requests:
+      cpu: "1"
+      memory: "1Gi"
+    limits:
+      cpu: "4"
+      memory: "4Gi"
+  service:
+    type: LoadBalancer
+    port: 5052
+    annotations:
+      service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
+      service.beta.kubernetes.io/aws-load-balancer-scheme: "internal"
+
+# MEV-Boost
+mevBoost:
+  enabled: true
+  replicas: 2
+
+# Metrics - Alloy scrapes via prometheus.io annotations (no CRDs needed)
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: false

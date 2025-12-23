@@ -1,0 +1,20 @@
+{{- if .Values.mevBoost.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ethereum-full-nodes.fullname" . }}-mev-boost
+  namespace: {{ include "ethereum-full-nodes.namespace" . }}
+  labels:
+    {{- include "ethereum-full-nodes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mev-boost
+spec:
+  type: {{ .Values.mevBoost.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.mevBoost.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "ethereum-full-nodes.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: mev-boost
+{{- end }}

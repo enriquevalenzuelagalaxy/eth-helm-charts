@@ -1,0 +1,40 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: eth-us-east-1-ultrafast
+  namespace: eth-us-east-1-ultra
+spec:
+  interval: 5m
+  chart:
+    spec:
+      chart: ethereum-full-nodes
+      sourceRef:
+        kind: GitRepository
+        name: helm-charts
+        namespace: flux-system
+      interval: 1m
+  releaseName: eth-us-east-1-ultra
+  targetNamespace: eth-us-east-1-ultra
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  valuesFrom:
+    - kind: ConfigMap
+      name: eth-us-east-1-ultra-values
+      optional: false
+  # Or inline values - ultrafast tier with higher resources
+  # values:
+  #   region: us-east-1
+  #   storage:
+  #     className: eth-ultrafast
+  #   resources:
+  #     execution:
+  #       requests:
+  #         cpu: "8"
+  #         memory: "32Gi"
+  #   ...

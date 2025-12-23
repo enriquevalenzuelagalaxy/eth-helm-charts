@@ -1,0 +1,54 @@
+{{/*
+PodMonitor for execution and beacon clients
+OTel collector scrapes these metrics endpoints
+*/}}
+{{- if and .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
+{{- range $comboName, $comboConfig := .Values.combos }}
+{{- if $comboConfig.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $comboName }}-execution
+  labels:
+    {{- include "ethereum-full-nodes.labels" $ | nindent 4 }}
+    ethereum.bce.io/combo: {{ $comboName }}
+    app.kubernetes.io/component: execution
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: execution
+      ethereum.bce.io/combo: {{ $comboName }}
+  podMetricsEndpoints:
+    - port: metrics
+      interval: {{ $.Values.metrics.serviceMonitor.interval }}
+      path: /metrics
+      scrapeTimeout: 10s
+  namespaceSelector:
+    matchNames:
+      - {{ $.Release.Namespace }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $comboName }}-beacon
+  labels:
+    {{- include "ethereum-full-nodes.labels" $ | nindent 4 }}
+    ethereum.bce.io/combo: {{ $comboName }}
+    app.kubernetes.io/component: beacon
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: beacon
+      ethereum.bce.io/combo: {{ $comboName }}
+  podMetricsEndpoints:
+    - port: metrics
+      interval: {{ $.Values.metrics.serviceMonitor.interval }}
+      path: /metrics
+      scrapeTimeout: 10s
+  namespaceSelector:
+    matchNames:
+      - {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}
