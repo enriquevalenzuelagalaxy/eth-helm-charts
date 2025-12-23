@@ -1,359 +1,143 @@
-# Ethereum Full Nodes Helm Chart
-
-Deploy scalable Ethereum full node clusters with Dugtrio load balancing for high-performance validator infrastructure.
-
-## Features
-
-- **Multi-client support**: Geth, Besu, Nethermind, Reth (execution) + Lighthouse, Teku, Prysm (beacon)
-- **Scalable combos**: Each execution+beacon pair can scale independently with indexed replicas
-- **Dugtrio load balancer**: Routes validator requests to healthy beacon nodes
-- **MEV-boost**: Shared MEV-boost instance for all beacon nodes
-- **Flux-ready**: GitOps-friendly with HelmRelease examples
-- **Multi-region**: Deploy to multiple AWS regions with region-specific values
-
-## Architecture
-
-```
-                    ┌─────────────────┐
-                    │    Validators   │
-                    │  (Lighthouse +  │
-                    │   Web3Signer)   │
-                    └────────┬────────┘
-                             │
-                    ┌────────▼────────┐
-                    │     Dugtrio     │
-                    │  (Beacon LB)    │
-                    └────────┬────────┘
-                             │
-        ┌────────────────────┼────────────────────┐
-        │                    │                    │
-┌───────▼───────┐   ┌───────▼───────┐   ┌───────▼───────┐
-│geth-lighthouse│   │   besu-teku   │   │  nethermind-  │
-│      -0       │   │      -0       │   │  lighthouse-0 │
-├───────────────┤   ├───────────────┤   ├───────────────┤
-│geth-lighthouse│   │   besu-teku   │   │  nethermind-  │
-│      -1       │   │      -1       │   │  lighthouse-1 │
-├───────────────┤   ├───────────────┤   ├───────────────┤
-│geth-lighthouse│   │   besu-teku   │   │  nethermind-  │
-│      -2       │   │      -2       │   │  lighthouse-2 │
-└───────────────┘   └───────────────┘   └───────────────┘
-        │                    │                    │
-        └────────────────────┼────────────────────┘
-                             │
-                    ┌────────▼────────┐
-                    │    MEV-Boost    │
-                    └─────────────────┘
-```
-
-## Quick Start
-
-### Manual Deployment
-
-```bash
-# Add the repo (if using a helm repo)
-helm repo add bce https://your-org.github.io/helm-charts
-
-# Deploy to us-east-1
-helm install eth-us-east-1 ./ethereum-full-nodes \
-  -f examples/values/us-east-1.yaml \
-  -n eth-us-east-1 \
-  --create-namespace
-
-# Scale by updating replicas
-helm upgrade eth-us-east-1 ./ethereum-full-nodes \
-  -f examples/values/us-east-1.yaml \
-  --set combos.geth-lighthouse.replicas=5 \
-  -n eth-us-east-1
-```
-
-### GitOps with Flux
-
-```bash
-# Apply the Flux HelmRelease
-kubectl apply -f examples/flux/helmrelease-us-east-1.yaml
-```
-
-## Configuration
-
-### Scaling Validators per Region
-
-| Validators | Recommended Nodes | Config |
-|------------|-------------------|--------|
-| 5,000 | 3 (1 per client) | `replicas: 1` each |
-| 15,000 | 9 (3 per client) | `replicas: 3` each |
-| 20,000 | 12 (4 per client) | `replicas: 4` each |
-| 50,000 | 30 (10 per client) | `replicas: 10` each |
-
-### Values Structure
-
-```yaml
-region: us-east-1
-network: mainnet
-
-combos:
-  geth-lighthouse:
-    enabled: true
-    replicas: 3          # Creates geth-lighthouse-0, -1, -2
-    execution:
-      image:
-        repository: ethereum/client-go
-        tag: stable
-      extraArgs: [...]
-      resources: {}
-      nodeSelector: {}
-      tolerations: []
-    beacon:
-      image:
-        repository: sigp/lighthouse
-        tag: latest
-      # ... same structure
-
-  besu-teku:
-    enabled: true
-    replicas: 3
-
-  nethermind-lighthouse:
-    enabled: true
-    replicas: 3
-
-  # Add new combos easily
-  reth-prysm:
-    enabled: false
-    replicas: 1
-
-dugtrio:
-  enabled: true
-  replicas: 2
-
-mevBoost:
-  enabled: true
-  relays:
-    - name: flashbots
-      url: "https://..."
-```
-
-## Operations
-
-### Rolling Upgrades
-
-Update one client type at a time for safety:
-
-```bash
-# 1. Update geth-lighthouse first
-helm upgrade eth-us-east-1 ./ethereum-full-nodes \
-  --set combos.geth-lighthouse.execution.image.tag=v1.14.0 \
-  -n eth-us-east-1
-
-# 2. Monitor for issues
-kubectl get pods -n eth-us-east-1 -w
-
-# 3. If healthy, update next client type
-helm upgrade eth-us-east-1 ./ethereum-full-nodes \
-  --set combos.besu-teku.execution.image.tag=24.6.0 \
-  -n eth-us-east-1
-```
-
-### Canary Deployment
-
-Scale one combo to test, then roll out:
-
-```bash
-# Deploy with 1 replica first
-helm install eth-canary ./ethereum-full-nodes \
-  --set combos.geth-lighthouse.replicas=1 \
-  --set combos.besu-teku.enabled=false \
-  --set combos.nethermind-lighthouse.enabled=false \
-  -n eth-canary
-
-# Verify, then scale
-helm upgrade eth-canary ./ethereum-full-nodes \
-  --set combos.geth-lighthouse.replicas=3 \
-  --set combos.besu-teku.enabled=true \
-  --set combos.besu-teku.replicas=3 \
-  -n eth-canary
-```
-
-### Draining a Node for Maintenance
-
-```bash
-# Scale down one specific combo instance
-kubectl scale sts geth-lighthouse-0-execution --replicas=0 -n eth-us-east-1
-kubectl scale sts geth-lighthouse-0-beacon --replicas=0 -n eth-us-east-1
-
-# Dugtrio automatically routes away from unhealthy nodes
-# Perform maintenance...
-
-# Scale back up
-kubectl scale sts geth-lighthouse-0-execution --replicas=1 -n eth-us-east-1
-kubectl scale sts geth-lighthouse-0-beacon --replicas=1 -n eth-us-east-1
-```
-
-### Adding a New Client Combo
-
-```yaml
-# In values.yaml
-combos:
-  reth-lodestar:
-    enabled: true
-    replicas: 2
-    execution:
-      image:
-        repository: ghcr.io/paradigmxyz/reth
-        tag: latest
-      extraArgs:
-        - --authrpc.jwtsecret=/jwt/jwt.hex
-    beacon:
-      image:
-        repository: chainsafe/lodestar
-        tag: latest
-```
-
-## Multi-Region Setup
-
-### Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                   AWS Global Accelerator                     │
-│            (routes to closest healthy region)                │
-└──────────────┬──────────────────┬──────────────────┬────────┘
-               │                  │                  │
-       ┌───────▼───────┐  ┌───────▼───────┐  ┌───────▼───────┐
-       │   eu-west-1   │  │  us-east-1    │  │ ap-southeast  │
-       │   (20k val)   │  │  (15k val)    │  │   (5k val)    │
-       └───────┬───────┘  └───────┬───────┘  └───────┬───────┘
-               │                  │                  │
-       ┌───────▼───────┐  ┌───────▼───────┐  ┌───────▼───────┐
-       │   Dugtrio     │  │   Dugtrio     │  │   Dugtrio     │
-       │    (NLB)      │  │    (NLB)      │  │    (NLB)      │
-       └───────────────┘  └───────────────┘  └───────────────┘
-```
-
-### Deploy to Multiple Regions
-
-```bash
-# Deploy to each region
-helm install eth-eu-west-1 ./ethereum-full-nodes \
-  -f examples/values/eu-west-1.yaml \
-  -n eth-eu-west-1 --create-namespace
-
-helm install eth-us-east-1 ./ethereum-full-nodes \
-  -f examples/values/us-east-1.yaml \
-  -n eth-us-east-1 --create-namespace
-
-helm install eth-ap-southeast-1 ./ethereum-full-nodes \
-  -f examples/values/ap-southeast-1.yaml \
-  -n eth-ap-southeast-1 --create-namespace
-```
-
-### Global Accelerator Setup
-
-```bash
-# Create Global Accelerator
-aws globalaccelerator create-accelerator \
-  --name eth-validators \
-  --ip-address-type IPV4
-
-# Add listener for beacon API (5052)
-aws globalaccelerator create-listener \
-  --accelerator-arn $ACCELERATOR_ARN \
-  --port-ranges FromPort=5052,ToPort=5052 \
-  --protocol TCP
-
-# Add endpoint groups for each region's Dugtrio NLB
-# (pointing to the NLB created by dugtrio.service.type=LoadBalancer)
-```
-
-## Monitoring
-
-### Prometheus Metrics
-
-All components expose Prometheus metrics:
-
-| Component | Port | Path |
-|-----------|------|------|
-| Execution | 6060 | /metrics |
-| Beacon | 5054 | /metrics |
-| Dugtrio | 9090 | /metrics |
-
-### Key Metrics to Watch
-
-```promql
-# Beacon sync status
-lighthouse_beacon_head_slot
-
-# Execution peer count
-geth_p2p_peers
-
-# Dugtrio request latency
-dugtrio_request_duration_seconds
-
-# MEV-boost relay status
-mev_boost_relay_status
-```
-
-## Troubleshooting
-
-### Beacon Not Syncing
-
-```bash
-# Check sync status
-kubectl exec -n eth-us-east-1 geth-lighthouse-0-beacon-0 -c beacon -- \
-  wget -qO- http://localhost:5052/eth/v1/node/syncing
-
-# Check execution connection
-kubectl logs -n eth-us-east-1 geth-lighthouse-0-beacon-0 -c beacon | grep -i execution
-```
-
-### Execution Connection Issues
-
-```bash
-# Verify JWT secret matches
-kubectl get secret geth-lighthouse-0-jwt -n eth-us-east-1 -o jsonpath='{.data.jwt\.hex}' | base64 -d
-
-# Check auth RPC is listening
-kubectl exec -n eth-us-east-1 geth-lighthouse-0-execution-0 -c execution -- \
-  netstat -tlnp | grep 8551
-```
-
-### Dugtrio Not Routing
-
-```bash
-# Check Dugtrio logs
-kubectl logs -n eth-us-east-1 deploy/eth-us-east-1-dugtrio
-
-# Verify backend endpoints
-kubectl exec -n eth-us-east-1 deploy/eth-us-east-1-dugtrio -- \
-  cat /config/dugtrio.yaml
-```
-
-## Files
-
-```
-ethereum-full-nodes/
-├── Chart.yaml
-├── values.yaml
-├── README.md
-├── templates/
-│   ├── _helpers.tpl
-│   ├── NOTES.txt
-│   ├── serviceaccount.yaml
-│   ├── combos/
-│   │   └── combo.yaml          # Execution + Beacon per combo
-│   ├── dugtrio/
-│   │   ├── configmap.yaml
-│   │   ├── deployment.yaml
-│   │   └── service.yaml
-│   └── mev-boost/
-│       ├── deployment.yaml
-│       └── service.yaml
-└── examples/
-    ├── values/
-    │   ├── us-east-1.yaml
-    │   ├── eu-west-1.yaml
-    │   └── ap-southeast-1.yaml
-    └── flux/
-        ├── helmrelease-us-east-1.yaml
-        ├── helmrelease-eu-west-1.yaml
-        └── kustomization.yaml
-```
+# ethereum-full-nodes
+
+![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 1.0.0](https://img.shields.io/badge/AppVersion-1.0.0-informational?style=flat-square)
+
+Deploy scalable Ethereum full node clusters with load balancing for validator infrastructure
+
+## Maintainers
+
+| Name | Email | Url |
+| ---- | ------ | --- |
+| BCE | <infra@bce.io> |  |
+
+## Values
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| checkpointSyncUrl | string | `"https://beaconstate.info"` |  |
+| combos.besu-teku.beacon.extraArgs[0] | string | `"--p2p-peer-upper-bound=100"` |  |
+| combos.besu-teku.beacon.image.repository | string | `"consensys/teku"` |  |
+| combos.besu-teku.beacon.image.tag | string | `"latest"` |  |
+| combos.besu-teku.beacon.javaOpts | string | `"-Xmx12g -Xms8g"` |  |
+| combos.besu-teku.beacon.nodeSelector | object | `{}` |  |
+| combos.besu-teku.beacon.resources | object | `{}` |  |
+| combos.besu-teku.beacon.tolerations | list | `[]` |  |
+| combos.besu-teku.enabled | bool | `true` |  |
+| combos.besu-teku.execution.extraArgs[0] | string | `"--sync-mode=SNAP"` |  |
+| combos.besu-teku.execution.extraArgs[1] | string | `"--data-storage-format=BONSAI"` |  |
+| combos.besu-teku.execution.extraArgs[2] | string | `"--rpc-http-api=ETH,NET,ENGINE,ADMIN,DEBUG,TRACE,WEB3,TXPOOL"` |  |
+| combos.besu-teku.execution.extraArgs[3] | string | `"--rpc-ws-api=ETH,NET,ENGINE,ADMIN,DEBUG,TRACE,WEB3,TXPOOL"` |  |
+| combos.besu-teku.execution.extraArgs[4] | string | `"--Xplugin-rocksdb-high-spec-enabled=true"` |  |
+| combos.besu-teku.execution.extraArgs[5] | string | `"--max-peers=100"` |  |
+| combos.besu-teku.execution.image.repository | string | `"hyperledger/besu"` |  |
+| combos.besu-teku.execution.image.tag | string | `"latest"` |  |
+| combos.besu-teku.execution.nodeSelector | object | `{}` |  |
+| combos.besu-teku.execution.resources | object | `{}` |  |
+| combos.besu-teku.execution.tolerations | list | `[]` |  |
+| combos.besu-teku.replicas | int | `1` |  |
+| combos.geth-lighthouse.beacon.extraArgs | list | `[]` |  |
+| combos.geth-lighthouse.beacon.image.repository | string | `"sigp/lighthouse"` |  |
+| combos.geth-lighthouse.beacon.image.tag | string | `"latest"` |  |
+| combos.geth-lighthouse.beacon.nodeSelector | object | `{}` |  |
+| combos.geth-lighthouse.beacon.resources | object | `{}` |  |
+| combos.geth-lighthouse.beacon.tolerations | list | `[]` |  |
+| combos.geth-lighthouse.enabled | bool | `true` |  |
+| combos.geth-lighthouse.execution.extraArgs[0] | string | `"--cache=8192"` |  |
+| combos.geth-lighthouse.execution.extraArgs[1] | string | `"--maxpeers=100"` |  |
+| combos.geth-lighthouse.execution.extraArgs[2] | string | `"--http.api=eth,net,engine,admin,web3,debug,txpool"` |  |
+| combos.geth-lighthouse.execution.extraArgs[3] | string | `"--ws.api=eth,net,engine,admin,web3,debug,txpool"` |  |
+| combos.geth-lighthouse.execution.extraArgs[4] | string | `"--syncmode=snap"` |  |
+| combos.geth-lighthouse.execution.image.repository | string | `"ethereum/client-go"` |  |
+| combos.geth-lighthouse.execution.image.tag | string | `"stable"` |  |
+| combos.geth-lighthouse.execution.nodeSelector | object | `{}` |  |
+| combos.geth-lighthouse.execution.resources | object | `{}` |  |
+| combos.geth-lighthouse.execution.tolerations | list | `[]` |  |
+| combos.geth-lighthouse.replicas | int | `1` |  |
+| combos.nethermind-lighthouse.beacon.extraArgs | list | `[]` |  |
+| combos.nethermind-lighthouse.beacon.image.repository | string | `"sigp/lighthouse"` |  |
+| combos.nethermind-lighthouse.beacon.image.tag | string | `"latest"` |  |
+| combos.nethermind-lighthouse.beacon.nodeSelector | object | `{}` |  |
+| combos.nethermind-lighthouse.beacon.resources | object | `{}` |  |
+| combos.nethermind-lighthouse.beacon.tolerations | list | `[]` |  |
+| combos.nethermind-lighthouse.enabled | bool | `true` |  |
+| combos.nethermind-lighthouse.execution.extraArgs[0] | string | `"--Pruning.Mode=Hybrid"` |  |
+| combos.nethermind-lighthouse.execution.extraArgs[1] | string | `"--JsonRpc.EnabledModules=Eth,Net,Engine,Admin,Subscribe,Web3,Debug,Trace,TxPool"` |  |
+| combos.nethermind-lighthouse.execution.extraArgs[2] | string | `"--Network.MaxActivePeers=100"` |  |
+| combos.nethermind-lighthouse.execution.image.repository | string | `"nethermind/nethermind"` |  |
+| combos.nethermind-lighthouse.execution.image.tag | string | `"latest"` |  |
+| combos.nethermind-lighthouse.execution.nodeSelector | object | `{}` |  |
+| combos.nethermind-lighthouse.execution.resources | object | `{}` |  |
+| combos.nethermind-lighthouse.execution.tolerations | list | `[]` |  |
+| combos.nethermind-lighthouse.replicas | int | `1` |  |
+| dugtrio.config.health.maxHeadDistance | int | `2` |  |
+| dugtrio.config.health.minPeerCount | int | `50` |  |
+| dugtrio.config.pool.scheduleAttester | string | `"first"` |  |
+| dugtrio.config.pool.scheduleProposal | string | `"first"` |  |
+| dugtrio.config.pool.scheduleSyncCommittee | string | `"first"` |  |
+| dugtrio.enabled | bool | `true` |  |
+| dugtrio.image.repository | string | `"ethpandaops/dugtrio"` |  |
+| dugtrio.image.tag | string | `"latest"` |  |
+| dugtrio.nodeSelector | object | `{}` |  |
+| dugtrio.replicas | int | `2` |  |
+| dugtrio.resources.limits.cpu | string | `"2"` |  |
+| dugtrio.resources.limits.memory | string | `"2Gi"` |  |
+| dugtrio.resources.requests.cpu | string | `"500m"` |  |
+| dugtrio.resources.requests.memory | string | `"512Mi"` |  |
+| dugtrio.service.port | int | `5052` |  |
+| dugtrio.service.type | string | `"ClusterIP"` |  |
+| dugtrio.tolerations | list | `[]` |  |
+| graffiti | string | `"GalaxyDigital"` |  |
+| metrics.enabled | bool | `true` |  |
+| metrics.serviceMonitor.enabled | bool | `false` |  |
+| metrics.serviceMonitor.interval | string | `"30s"` |  |
+| metricsExporter.enabled | bool | `true` |  |
+| metricsExporter.image.repository | string | `"ethpandaops/ethereum-metrics-exporter"` |  |
+| metricsExporter.image.tag | string | `"latest"` |  |
+| metricsExporter.port | int | `9090` |  |
+| metricsExporter.resources.limits.cpu | string | `"200m"` |  |
+| metricsExporter.resources.limits.memory | string | `"256Mi"` |  |
+| metricsExporter.resources.requests.cpu | string | `"50m"` |  |
+| metricsExporter.resources.requests.memory | string | `"64Mi"` |  |
+| mevBoost.enabled | bool | `true` |  |
+| mevBoost.image.repository | string | `"flashbots/mev-boost"` |  |
+| mevBoost.image.tag | string | `"latest"` |  |
+| mevBoost.nodeSelector | object | `{}` |  |
+| mevBoost.relays[0].name | string | `"bloxroute-regulated"` |  |
+| mevBoost.relays[0].url | string | `"https://0xb0b07cd0abef743db4260b0ed50619cf6ad4d82064cb4fbec9d3ec530f7c5e6793d9f286c4e082c0244ffb9f2658fe88@bloxroute.regulated.blxrbdn.com"` |  |
+| mevBoost.relays[1].name | string | `"bloxroute-max-profit"` |  |
+| mevBoost.relays[1].url | string | `"https://0x8b5d2e73e2a3a55c6c87b8b6eb92e0149a125c852751db1422fa951e42a09b82c142c3ea98d0d9930b056a3bc9896b8f@bloxroute.max-profit.blxrbdn.com"` |  |
+| mevBoost.relays[2].name | string | `"flashbots"` |  |
+| mevBoost.relays[2].url | string | `"https://0xac6e77dfe25ecd6110b8e780608cce0dab71fdd5ebea22a16c0205200f2f8e2e3ad3b71d3499c54ad14d6c21b41a37ae@boost-relay.flashbots.net"` |  |
+| mevBoost.relays[3].name | string | `"titan"` |  |
+| mevBoost.relays[3].url | string | `"https://0x8c4ed5e24fe5c6ae21018437bde147693f68cda427cd1122cf20819c30eda7ed74f72dece09bb313f2a1855595ab677d@titanrelay.xyz"` |  |
+| mevBoost.replicas | int | `2` |  |
+| mevBoost.resources.limits.cpu | string | `"1"` |  |
+| mevBoost.resources.limits.memory | string | `"1Gi"` |  |
+| mevBoost.resources.requests.cpu | string | `"200m"` |  |
+| mevBoost.resources.requests.memory | string | `"256Mi"` |  |
+| mevBoost.service.port | int | `18550` |  |
+| mevBoost.service.type | string | `"ClusterIP"` |  |
+| mevBoost.tolerations | list | `[]` |  |
+| namespace.create | bool | `false` |  |
+| namespace.name | string | `""` |  |
+| network | string | `"mainnet"` |  |
+| nodeSelector | object | `{}` |  |
+| region | string | `"us-east-1"` |  |
+| resources.beacon.limits.cpu | string | `"4"` |  |
+| resources.beacon.limits.memory | string | `"16Gi"` |  |
+| resources.beacon.requests.cpu | string | `"2"` |  |
+| resources.beacon.requests.memory | string | `"8Gi"` |  |
+| resources.execution.limits.cpu | string | `"8"` |  |
+| resources.execution.limits.memory | string | `"32Gi"` |  |
+| resources.execution.requests.cpu | string | `"4"` |  |
+| resources.execution.requests.memory | string | `"16Gi"` |  |
+| serviceAccount.annotations | object | `{}` |  |
+| serviceAccount.create | bool | `true` |  |
+| storage.beacon.size | string | `"500Gi"` |  |
+| storage.className | string | `"gp3"` |  |
+| storage.execution.size | string | `"2Ti"` |  |
+| suggestedFeeRecipient | string | `"0xeC68CD160F0d8107304d667bf6Ae81394d8f88be"` |  |
+| tolerations | list | `[]` |  |
+
+----------------------------------------------
+Autogenerated from chart metadata using [helm-docs v1.14.2](https://github.com/norwoodj/helm-docs/releases/v1.14.2)
